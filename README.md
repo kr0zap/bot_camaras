@@ -1,22 +1,25 @@
 # Bot de cámaras
 
-Bot personal que busca cámaras fotográficas baratas en Chile (hasta $70.000) y avisa por WhatsApp (CallMeBot).
+Bot de Telegram que busca cámaras fotográficas baratas en Chile y avisa novedades.
 
-**Fuentes:** MercadoLibre (API oficial), Yapo, tiendas especializadas (USED, HorizontalFoto, Apertura, Fotoclinic, Aufbau) y eBay (API oficial, precio con envío a Chile).
+**Fuentes:** Yapo, Pulga, tiendas especializadas (USED, HorizontalFoto, Apertura, Fotoclinic, Emporio Fotográfico, Aufbau), MercadoLibre y eBay (APIs oficiales, opcionales).
 
-**Avisos:** cámaras nuevas y cambios de precio de cámaras ya avisadas. Nunca repite una publicación con el mismo precio.
+**Qué hace:**
+- Búsquedas por chat en lenguaje normal ("canon compacta bajo 50 lucas"), una foto por cámara. La IA (Groq) entiende el pedido y revisa cada resultado.
+- Alertas por usuario ("avísame si aparece una instax bajo 60 mil"): avisa cámaras nuevas, bajas de precio y joyitas.
 
 ## GitHub Actions
-Corre cada hora (`.github/workflows/bot.yml`) y guarda en `vistos.db` lo ya avisado.
+- `chat.yml`: atiende Telegram cada 5 min.
+- `bot.yml`: revisa las alertas cada hora. Las alertas se guardan en `alertas.db`.
 
-Secrets necesarios (Settings → Secrets and variables → Actions):
+Secrets (Settings → Secrets and variables → Actions):
 
 | Secret | Valor |
 |---|---|
-| `TELEFONO` | número que recibe los avisos, ej. `569XXXXXXXX` |
-| `APIKEY` | apikey de CallMeBot |
+| `TELEGRAM_TOKEN` | token de @BotFather |
+| `GROQ_API_KEY` | clave de console.groq.com |
 | `ML_CLIENT_ID` / `ML_CLIENT_SECRET` | app de developers.mercadolibre.cl (opcional) |
 | `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET` | claves de developer.ebay.com (opcional) |
 
 ## Local
-Crear `config.json` (no se sube al repo) y ejecutar `python bot.py --prueba` para ver resultados sin enviar.
+Crear `config.json` (no se sube) y ejecutar `python chat.py`. Prueba sin Telegram: `python chat.py "instax usada"`.

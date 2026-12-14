@@ -1,4 +1,4 @@
-name: Bot camaras
+name: Alertas Telegram
 
 on:
   schedule:
@@ -6,14 +6,14 @@ on:
   workflow_dispatch:       # boton para ejecutarlo a mano
 
 permissions:
-  contents: write          # para guardar vistos.db en el repo
+  contents: write          # para guardar alertas.db en el repo
 
 concurrency:
-  group: bot-camaras-datos
+  group: bot-camaras-datos # comparte grupo con el chat: nunca escriben la base a la vez
   cancel-in-progress: false
 
 jobs:
-  buscar:
+  alertas:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -23,17 +23,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Ejecutar bot
-        env:
-          TELEFONO: ${{ secrets.TELEFONO }}
-          APIKEY: ${{ secrets.APIKEY }}
-          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
-          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
-          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
-          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
-          PYTHONIOENCODING: utf-8
-        run: python bot.py
-      - name: Revisar alertas de Telegram
+      - name: Revisar alertas (camaras nuevas y bajas de precio)
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -43,11 +33,10 @@ jobs:
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
           PYTHONIOENCODING: utf-8
         run: python chat.py --revisar
-      - name: Guardar camaras ya avisadas y alertas
+      - name: Guardar alertas
         if: always()
         run: |
           git config user.name "bot-camaras"
           git config user.email "bot-camaras@users.noreply.github.com"
-          git add vistos.db
-          git add alertas.db 2>/dev/null || true
-          git diff --cached --quiet || (git commit -m "Actualizar camaras vistas [skip ci]" && git pull --rebase && git push)
+          git add alertas.db
+          git diff --cached --quiet || (git commit -m "Actualizar alertas [skip ci]" && git pull --rebase && git push)
