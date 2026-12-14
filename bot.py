@@ -71,19 +71,23 @@ _yapo_hecho = False
 
 
 def yapo(q):
-    """Recorre la categoria 'Camaras y foto' de Yapo (una sola vez por ejecucion)."""
-    global _yapo_hecho
-    if _yapo_hecho:
-        return []
-    _yapo_hecho = True
-    out = []
+    """Busca en la categoria 'Camaras y foto' de Yapo con su buscador (?q=keyword.xxx)."""
+    from concurrent.futures import ThreadPoolExecutor
     base = "https://www.yapo.cl/electronica-audio-video-foto-camaras-y-foto"
-    for pag in range(1, CFG.get("yapo_paginas", 5) + 1):
-        url = base if pag == 1 else f"{base}.{pag}"
-        soup = BeautifulSoup(requests.get(url, headers=HDR, timeout=20).text, "html.parser")
-        cards = soup.select("a.item-card-link")
-        if not cards:
-            break
+    busq = urllib.parse.quote_plus(q)
+
+    def pagina(pag):
+        url = (base if pag == 1 else f"{base}.{pag}") + f"?q=keyword.{busq}"
+        try:
+            soup = BeautifulSoup(requests.get(url, headers=HDR, timeout=20).text, "html.parser")
+            return soup.select("a.item-card-link")
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(4) as ex:  # 4 paginas a la vez, para no abusar
+        paginas = list(ex.map(pagina, range(1, CFG.get("yapo_paginas", 5) + 1)))
+    out = []
+    for cards in paginas:
         for a in cards:
             txt = a.get_text(" ", strip=True)
             if "no disponible" in txt.lower():
@@ -93,8 +97,30 @@ def yapo(q):
             m = re.search(r"\$\s?([\d\.]+)", txt)
             if m and titulo:
                 out.append(("Yapo", titulo[:120], num(m.group(1)), urllib.parse.urljoin("https://www.yapo.cl", a["href"])))
-        time.sleep(1)
     return out
+
+
+_pulga_cache = None
+
+
+def pulga(q):
+    """Pulga.cl (marketplace de usados con pago protegido): ultimas camaras publicadas."""
+    global _pulga_cache
+    if _pulga_cache is None:  # la pagina no filtra por texto: se descarga una vez y se reutiliza
+        soup = BeautifulSoup(requests.get("https://pulga.cl/tecnologia/camaras", headers=HDR, timeout=20).text,
+                             "html.parser")
+        _pulga_cache = []
+        for a in soup.select('a[href^="/product/"]'):
+            partes = a.get_text(" | ", strip=True).split(" | ")
+            precio = next((num(x) for x in partes if re.fullmatch(r"[\d\.]{4,}", x)), 0)
+            titulo = max((x for x in partes if not re.fullmatch(r"[\d\.\$\s]+", x)), key=len, default="")
+            if precio and titulo:
+                _pulga_cache.append(("Pulga", titulo, precio, "https://pulga.cl" + a["href"]))
+        _pulga_cache = list({x[3]: x for x in _pulga_cache}.values())
+    palabras = [w for w in re.findall(r"\w{3,}", q.lower()) if w not in ("camara", "camaras", "fotografica", "digital")]
+    if not palabras:
+        return list(_pulga_cache)
+    return [x for x in _pulga_cache if any(w in x[1].lower() for w in palabras)]
 
 
 def solotodo(q):
@@ -123,6 +149,7 @@ TIENDAS = CFG.get("tiendas", [
     {"nombre": "HorizontalFoto", "url": "https://www.horizontalfoto.cl", "plataforma": "jumpseller"},
     {"nombre": "Apertura", "url": "https://apertura.cl", "plataforma": "jumpseller"},
     {"nombre": "Fotoclinic", "url": "https://fotoclinic.cl", "plataforma": "woocommerce"},
+    {"nombre": "Emporio Fotográfico", "url": "https://emporiofotografico.cl", "plataforma": "woocommerce"},
     {"nombre": "Aufbau (ex Reifschneider)", "url": "https://aufbau.cl", "plataforma": "shopify"},
 ])
 AGOTADO = re.compile(r"agotado|no disponible|sin stock", re.I)
@@ -219,7 +246,7 @@ def ebay(q):
     return out
 
 
-FUENTES = [mercadolibre, yapo, tiendas, ebay]  # solotodo no tiene categoria de camaras fotograficas
+FUENTES = [mercadolibre, yapo, pulga, tiendas, ebay]  # solotodo no tiene categoria de camaras fotograficas
 
 
 # ---------------- WhatsApp (CallMeBot) ----------------

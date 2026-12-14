@@ -12,7 +12,7 @@ import bot  # reutiliza fuentes y filtros del bot de avisos
 
 CFG = bot.CFG
 TG = f"https://api.telegram.org/bot{CFG.get('telegram_token', '')}"
-FUENTES = {"mercadolibre": bot.mercadolibre, "yapo": bot.yapo, "tiendas": bot.tiendas, "ebay": bot.ebay}
+FUENTES = {"mercadolibre": bot.mercadolibre, "yapo": bot.yapo, "pulga": bot.pulga, "tiendas": bot.tiendas, "ebay": bot.ebay}
 
 PROMPT = """Eres el asistente de un bot que busca camaras fotograficas baratas en Chile.
 Del mensaje del usuario extrae una busqueda y responde SOLO con JSON valido:
@@ -24,9 +24,10 @@ Del mensaje del usuario extrae una busqueda y responde SOLO con JSON valido:
    Ej compacta -> ["compacta","powershot","coolpix","cybershot","lumix","easyshare","ixus","finepix","digital"];
    instax -> ["instax"]; nikon reflex -> ["nikon"]; nikon coolpix -> ["coolpix"].
    IMPORTANTE: si nombra una marca o modelo, incluye SOLO esa marca/modelo (nunca otras marcas ni palabras como "digital" o "camara"). Si pide algo general ("camaras"), lista vacia.,
- "precio_max": entero en CLP (\"50 lucas\" = 50000; si no dice, 70000),
+ "precio_max": entero en CLP (\"50 lucas\" = 50000; si no dice, 70000;
+   si dice "del precio que sea", "sin limite", "cualquier precio" o similar, usa 5000000),
  "precio_min": entero en CLP (si no dice, 10000),
- "fuentes": lista entre ["mercadolibre","yapo","tiendas","ebay"] (si no dice, todas),
+ "fuentes": lista entre ["mercadolibre","yapo","pulga","tiendas","ebay"] (si no dice, todas),
  "respuesta": "solo si accion=charla: respuesta breve en espanol chileno"}
 Usa accion=alerta si pide que le avisen/notifiquen a futuro ("avisame", "alertame", "si aparece", "si baja").
 Usa accion=ver_alertas si pregunta por sus alertas; borrar_alerta si quiere quitar una.
@@ -53,7 +54,7 @@ def buscar(p):
     q = p.get("busqueda") or "camara"
     bot.PRECIO_MAX = int(p.get("precio_max") or 70000)
     bot.PRECIO_MIN = int(p.get("precio_min") or 10000)
-    bot._yapo_hecho = False
+    bot._pulga_cache = None
     # palabras que el titulo debe contener (en singular: "compactas" -> "compact")
     raiz = lambda w: re.sub(r"(es|as|os|s|a|o)$", "", w) if len(w) > 4 else w
     GENERICAS = {"camara", "fotografica", "foto", "buena", "barata", "usada", "nueva", "busco", "buscame"}
