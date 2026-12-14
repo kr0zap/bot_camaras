@@ -79,9 +79,13 @@ def yapo(q):
     def pagina(pag):
         url = (base if pag == 1 else f"{base}.{pag}") + f"?q=keyword.{busq}"
         try:
-            soup = BeautifulSoup(requests.get(url, headers=HDR, timeout=20).text, "html.parser")
-            return soup.select("a.item-card-link")
-        except Exception:
+            r = requests.get(url, headers=HDR, timeout=20)
+            cards = BeautifulSoup(r.text, "html.parser").select("a.item-card-link")
+            if pag == 1 and not cards:
+                print(f"[yapo] pagina 1 sin resultados: HTTP {r.status_code}, {len(r.text)} bytes", flush=True)
+            return cards
+        except Exception as e:
+            print(f"[yapo] pagina {pag} error: {e}", flush=True)
             return []
 
     with ThreadPoolExecutor(4) as ex:  # 4 paginas a la vez, para no abusar

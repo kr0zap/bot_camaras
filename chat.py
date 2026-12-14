@@ -93,9 +93,11 @@ def buscar(p):
     palabras = [raiz(w) for w in norm(q).split() if len(w) > 2 and raiz(w) not in {raiz(g) for g in GENERICAS}]
     def correr(nombre):
         try:
-            return FUENTES[nombre](q)
+            items = FUENTES[nombre](q)
+            print(f"[{nombre}] {len(items)} items", flush=True)
+            return items
         except Exception as e:
-            print(f"[{nombre}] error: {e}")
+            print(f"[{nombre}] error: {e}", flush=True)
             return []
 
     nombres = [n for n in (p.get("fuentes") or FUENTES) if n in FUENTES]
