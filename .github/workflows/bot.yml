@@ -1,8 +1,7 @@
 name: Alertas Telegram
 
 on:
-  schedule:
-    - cron: "0 * * * *"   # cada hora (UTC)
+  # sin cron: las alertas ahora se revisan dentro de chat.yml (esto queda para correrlo a mano)
   workflow_dispatch:       # boton para ejecutarlo a mano
 
 permissions:

@@ -160,7 +160,22 @@ def db():
               " precio_min INT, precio_max INT, fuentes TEXT, creada REAL)")
     c.execute("CREATE TABLE IF NOT EXISTS alerta_vistos (alerta_id INT, url TEXT, precio INT,"
               " PRIMARY KEY (alerta_id, url))")
+    c.execute("CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor REAL)")
     return c
+
+
+def revisar_si_toca():
+    """Revisa las alertas solo si paso el intervalo desde la ultima revision (modo Actions)."""
+    c = db()
+    row = c.execute("SELECT valor FROM meta WHERE clave='ultima_revision'").fetchone()
+    if row and time.time() - row[0] < CFG.get("alertas_cada_min", 60) * 60:
+        return
+    c.execute("INSERT OR REPLACE INTO meta VALUES ('ultima_revision', ?)", (time.time(),))
+    c.commit()
+    try:
+        revisar_alertas()
+    except Exception as e:
+        print("error alertas:", e)
 
 
 def buscar_seguro(p):
@@ -303,6 +318,10 @@ def main(minutos=None):
         print(f"Bot de Telegram escuchando (alertas cada {CFG.get('alertas_cada_min', 60)} min)... Ctrl+C para salir")
     fin = time.time() + minutos * 60 if minutos else None
     hilos, offset = [], 0
+    if minutos:  # en Actions las alertas se revisan dentro de esta misma ejecucion
+        h = threading.Thread(target=revisar_si_toca, daemon=True)
+        h.start()
+        hilos.append(h)
     while fin is None or time.time() < fin:
         espera = 50 if fin is None else max(1, min(50, int(fin - time.time())))
         try:
