@@ -1,7 +1,8 @@
 name: Chat Telegram
 
 on:
-  # desactivado: el bot corre 24/7 en la VM de Oracle (deploy/instalar.sh)
+  schedule:
+    - cron: "*/5 * * * *"   # cada 5 min (GitHub puede atrasarlo unos minutos)
   workflow_dispatch:
 
 permissions:
