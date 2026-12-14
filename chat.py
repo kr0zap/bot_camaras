@@ -22,7 +22,8 @@ Del mensaje del usuario extrae una busqueda y responde SOLO con JSON valido:
  "coincidir": lista de 3 a 15 palabras sueltas que, si aparece CUALQUIERA en un titulo, ese producto calza con lo pedido.
    Incluye la palabra pedida en singular y sinonimos, lineas y modelos tipicos.
    Ej compacta -> ["compacta","powershot","coolpix","cybershot","lumix","easyshare","ixus","finepix","digital"];
-   instax -> ["instax"]; nikon reflex -> ["nikon"]. Si pide algo general ("camaras"), lista vacia.,
+   instax -> ["instax"]; nikon reflex -> ["nikon"]; nikon coolpix -> ["coolpix"].
+   IMPORTANTE: si nombra una marca o modelo, incluye SOLO esa marca/modelo (nunca otras marcas ni palabras como "digital" o "camara"). Si pide algo general ("camaras"), lista vacia.,
  "precio_max": entero en CLP (\"50 lucas\" = 50000; si no dice, 70000),
  "precio_min": entero en CLP (si no dice, 10000),
  "fuentes": lista entre ["mercadolibre","yapo","tiendas","ebay"] (si no dice, todas),
@@ -56,7 +57,12 @@ def buscar(p):
     # palabras que el titulo debe contener (en singular: "compactas" -> "compact")
     raiz = lambda w: re.sub(r"(es|as|os|s|a|o)$", "", w) if len(w) > 4 else w
     GENERICAS = {"camara", "fotografica", "foto", "buena", "barata", "usada", "nueva", "busco", "buscame"}
-    coincidir = [raiz(norm(w)) for w in (p.get("coincidir") or []) if w.strip()]
+    # palabras demasiado generales no sirven para filtrar (calzan con cualquier camara)
+    NO_FILTRAN = {"camara", "digital", "foto", "fotografica", "fotografia", "usada", "nueva", "kit"}
+    MARCAS = r"canon|nikon|sony|fuji|olympus|kodak|panasonic|lumix|pentax|leica|ricoh|samsung|casio|instax|polaroid|gopro|minolta|yashica"
+    hay_marca = re.search(MARCAS, norm(q))  # con marca, las palabras generales sobran
+    coincidir = [raiz(norm(w)) for w in (p.get("coincidir") or [])
+                 if w.strip() and not (hay_marca and raiz(norm(w)) in {raiz(x) for x in NO_FILTRAN})]
     palabras = [raiz(w) for w in norm(q).split() if len(w) > 2 and raiz(w) not in {raiz(g) for g in GENERICAS}]
     def correr(nombre):
         try:
@@ -68,21 +74,61 @@ def buscar(p):
     nombres = [n for n in (p.get("fuentes") or FUENTES) if n in FUENTES]
     with ThreadPoolExecutor(len(nombres) or 1) as ex:  # todas las fuentes a la vez
         todos = [it for items in ex.map(correr, nombres) for it in items]
-    vistos, res = set(), []
-    if True:
-        for fuente, titulo, precio, url in todos:
-            if url in vistos or not bot.es_camara(titulo, precio) and not (
-                    fuente.startswith("eBay") and bot.PRECIO_MIN <= precio <= bot.PRECIO_MAX):
-                continue
-            # Yapo no filtra por texto: exigimos que el titulo calce con la busqueda
-            if coincidir:
-                if not any(w in norm(titulo) for w in coincidir):
-                    continue
-            elif palabras and not all(w in norm(titulo) for w in palabras):
-                continue
+    # Etapa 1: filtro rapido por precio y palabras (deja pasar dudosos, la IA decide despues)
+    vistos, candidatos = set(), []
+    for fuente, titulo, precio, url in todos:
+        if url in vistos or not (bot.PRECIO_MIN <= precio <= bot.PRECIO_MAX):
+            continue
+        t = norm(titulo)
+        if coincidir:
+            ok = any(w in t for w in coincidir)
+        elif palabras:
+            ok = all(w in t for w in palabras)
+        else:
+            ok = bot.es_camara(titulo, precio)
+        if ok:
             vistos.add(url)
-            res.append((fuente, titulo, precio, url))
+            candidatos.append((fuente, titulo, precio, url))
+    # Etapa 2: la IA revisa cada titulo y descarta accesorios y cosas que no calzan
+    res = verificar_ia(p.get("pedido") or q, candidatos)
     return sorted(res, key=lambda x: x[2])
+
+
+VERIFICAR = """Te paso un pedido de un usuario que busca camaras fotograficas y una lista numerada de titulos de publicaciones.
+Devuelve SOLO JSON: {"si": [numeros de los titulos que SI calzan]}.
+Un titulo calza solo si:
+- Es una CAMARA FOTOGRAFICA completa (digital, compacta, reflex, mirrorless, analoga/rollo, instantanea, de accion si la pide).
+  Un "body"/"cuerpo" o un kit camara+lente SI cuenta.
+- NO es accesorio ni repuesto: lentes sueltos, flashes, disparadores, baterias, cargadores, fundas, bolsos, tripodes,
+  rollos/peliculas/papel instantaneo, correas, adaptadores, parasoles, filtros, tarjetas, soportes, microfonos, etc.
+- NO es camara de seguridad, webcam, endoscopio, juguete, celular ni dron.
+- Cumple lo pedido: si pide una marca o modelo, debe ser ESA marca/modelo; si pide un tipo (compacta, reflex, analoga),
+  debe ser de ese tipo (usa tu conocimiento de modelos: ej. Canon PowerShot y Nikon Coolpix son compactas, Canon T6 es reflex).
+Si dudas, descartalo."""
+
+
+def verificar_ia(pedido, items):
+    if not items or "PEGAR" in CFG.get("groq_api_key", "PEGAR"):
+        return items
+    ok = []
+    for i in range(0, len(items), 60):  # en tandas para no pasar el limite del modelo
+        lote = items[i:i + 60]
+        lista = "\n".join(f"{n}. {it[1]}" for n, it in enumerate(lote, 1))
+        try:
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                              headers={"Authorization": f"Bearer {CFG['groq_api_key']}"},
+                              json={"model": CFG.get("groq_modelo", "openai/gpt-oss-120b"),
+                                    "response_format": {"type": "json_object"}, "temperature": 0,
+                                    "messages": [{"role": "system", "content": VERIFICAR},
+                                                 {"role": "user", "content": f"Pedido: {pedido}\n\nTitulos:\n{lista}"}]},
+                              timeout=90)
+            r.raise_for_status()
+            si = {int(x) for x in json.loads(r.json()["choices"][0]["message"]["content"]).get("si", [])}
+            ok += [it for n, it in enumerate(lote, 1) if n in si]
+        except Exception as e:  # si la IA falla, usamos el filtro clasico
+            print("verificacion IA fallo:", e)
+            ok += [it for it in lote if bot.es_camara(it[1], it[2])]
+    return ok
 
 
 def clp(n):
@@ -141,7 +187,7 @@ def enviar_lista(chat_id, items, prefijo=lambda it: ""):
 def joyita(precio, todos):
     """Marca como joyita lo que esta 30% o mas bajo la mediana de la misma busqueda."""
     precios = sorted(x[2] for x in todos)
-    if len(precios) < 4:
+    if len(precios) < 6:  # con pocos resultados no hay con que comparar
         return False
     return precio <= precios[len(precios) // 2] * 0.7
 
@@ -151,7 +197,8 @@ def crear_alerta(chat_id, p):
     res, pmin, pmax = buscar_seguro(p)
     c = db()
     cur = c.execute("INSERT INTO alertas (chat_id, busqueda, precio_min, precio_max, fuentes, creada) VALUES (?,?,?,?,?,?)",
-                    (str(chat_id), p.get("busqueda") or "camara", pmin, pmax, json.dumps({"fuentes": p.get("fuentes") or [], "coincidir": p.get("coincidir") or []}), time.time()))
+                    (str(chat_id), p.get("busqueda") or "camara", pmin, pmax, json.dumps({"fuentes": p.get("fuentes") or [], "coincidir": p.get("coincidir") or [],
+                                                    "pedido": p.get("pedido", "")}), time.time()))
     aid = cur.lastrowid
     c.executemany("INSERT OR REPLACE INTO alerta_vistos VALUES (?,?,?)", [(aid, it[3], it[2]) for it in res])
     c.commit()
@@ -227,6 +274,7 @@ def atender(chat_id, texto):
         p = ia(texto)
     except Exception as e:
         return enviar(chat_id, f"No pude entender el mensaje (error IA: {e})")
+    p["pedido"] = texto  # el verificador usa el mensaje original
     accion = p.get("accion")
     if accion == "charla":
         return enviar(chat_id, p.get("respuesta") or "Dime qué cámara buscas y tu tope de precio 📷")
@@ -287,6 +335,7 @@ if __name__ == "__main__":
         revisar_alertas()
     elif len(sys.argv) > 1:  # prueba sin Telegram: python chat.py "instax usada"
         p = ia(" ".join(sys.argv[1:]))
+        p["pedido"] = " ".join(sys.argv[1:])
         print(p)
         for it in buscar(p)[:10]:
             print(clp(it[2]), "|", it[0], "|", it[1])
