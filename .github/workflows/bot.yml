@@ -1,0 +1,41 @@
+name: Bot camaras
+
+on:
+  schedule:
+    - cron: "0 * * * *"   # cada hora (UTC)
+  workflow_dispatch:       # boton para ejecutarlo a mano
+
+permissions:
+  contents: write          # para guardar vistos.db en el repo
+
+concurrency:
+  group: bot-camaras
+  cancel-in-progress: false
+
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Ejecutar bot
+        env:
+          TELEFONO: ${{ secrets.TELEFONO }}
+          APIKEY: ${{ secrets.APIKEY }}
+          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
+          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          PYTHONIOENCODING: utf-8
+        run: python bot.py
+      - name: Guardar camaras ya avisadas
+        run: |
+          git config user.name "bot-camaras"
+          git config user.email "bot-camaras@users.noreply.github.com"
+          git add vistos.db
+          git diff --cached --quiet || (git commit -m "Actualizar camaras vistas [skip ci]" && git push)
