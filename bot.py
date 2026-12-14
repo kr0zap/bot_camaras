@@ -1,6 +1,11 @@
 """Bot de ofertas de camaras fotograficas en Chile (<= PRECIO_MAX) con aviso por WhatsApp (CallMeBot)."""
 import json, os, re, sqlite3, sys, time, urllib.parse
 import requests
+import socket
+import urllib3.util.connection as _u3
+
+# Los servidores de GitHub no tienen IPv6: forzar IPv4 evita "Network is unreachable" en algunas tiendas
+_u3.allowed_gai_family = lambda: socket.AF_INET
 from bs4 import BeautifulSoup
 
 BASE = os.path.dirname(os.path.abspath(__file__))
