@@ -34,15 +34,41 @@ Usa accion=ver_alertas si pregunta por sus alertas; borrar_alerta si quiere quit
 Usa accion=charla solo si el mensaje no pide buscar nada (saludos, dudas generales sobre camaras)."""
 
 
+GROQ_LOCK = threading.Lock()  # una llamada a Groq a la vez: evita el error 429 (demasiadas peticiones)
+
+
+MODELOS = CFG.get("groq_modelos", ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"])
+_agotado_hasta = {}  # modelo -> hora en que vuelve a estar disponible
+
+
+def groq(sistema, usuario):
+    """Llama a Groq. El plan gratis da ~100 consultas/dia POR MODELO: si uno se agota (429), pasa al siguiente."""
+    with GROQ_LOCK:
+        for _ in range(8):
+            libres = [m for m in MODELOS if _agotado_hasta.get(m, 0) <= time.time()]
+            if not libres:
+                break
+            modelo = libres[0]
+            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                              headers={"Authorization": f"Bearer {CFG['groq_api_key']}"},
+                              json={"model": modelo, "response_format": {"type": "json_object"}, "temperature": 0,
+                                    "messages": [{"role": "system", "content": sistema},
+                                                 {"role": "user", "content": usuario}]}, timeout=90)
+            if r.status_code == 429:
+                espera = float(r.headers.get("retry-after", 10))
+                if espera <= 10:  # limite por minuto: esperar un poco y reintentar el mismo
+                    time.sleep(espera)
+                else:  # limite diario: dejar este modelo descansar
+                    _agotado_hasta[modelo] = time.time() + espera
+                    print(f"Groq: {modelo} agotado por {espera / 60:.0f} min, uso otro", flush=True)
+                continue
+            r.raise_for_status()
+            return json.loads(r.json()["choices"][0]["message"]["content"])
+    raise RuntimeError("se acabó la cuota gratis de la IA por ahora, intenta más tarde")
+
+
 def ia(mensaje):
-    r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                      headers={"Authorization": f"Bearer {CFG['groq_api_key']}"},
-                      json={"model": CFG.get("groq_modelo", "openai/gpt-oss-120b"),
-                            "response_format": {"type": "json_object"}, "temperature": 0,
-                            "messages": [{"role": "system", "content": PROMPT},
-                                         {"role": "user", "content": mensaje}]}, timeout=60)
-    r.raise_for_status()
-    return json.loads(r.json()["choices"][0]["message"]["content"])
+    return groq(PROMPT, mensaje)
 
 
 def norm(s):
@@ -91,7 +117,8 @@ def buscar(p):
             vistos.add(url)
             candidatos.append((fuente, titulo, precio, url))
     # Etapa 2: la IA revisa cada titulo y descarta accesorios y cosas que no calzan
-    res = verificar_ia(p.get("pedido") or q, candidatos)
+    clave = norm(q) + "|" + ",".join(sorted(coincidir))  # misma busqueda = misma clave de cache
+    res = verificar_ia(p.get("pedido") or q, candidatos, clave)
     return sorted(res, key=lambda x: x[2])
 
 
@@ -108,27 +135,27 @@ Un titulo calza solo si:
 Si dudas, descartalo."""
 
 
-def verificar_ia(pedido, items):
+def verificar_ia(pedido, items, clave=""):
+    """La IA revisa los titulos. Guarda lo ya revisado (cache) para no gastar cuota en titulos repetidos."""
     if not items or "PEGAR" in CFG.get("groq_api_key", "PEGAR"):
         return items
-    ok = []
-    for i in range(0, len(items), 60):  # en tandas para no pasar el limite del modelo
-        lote = items[i:i + 60]
+    c = db()
+    cache = dict(c.execute("SELECT titulo, ok FROM verif WHERE clave=?", (clave,)).fetchall())
+    ok = [it for it in items if cache.get(it[1]) == 1]
+    nuevos = list({it[1]: it for it in items if it[1] not in cache}.values())
+    for i in range(0, len(nuevos), 80):  # tandas grandes = menos consultas (limite diario de Groq)
+        lote = nuevos[i:i + 80]
         lista = "\n".join(f"{n}. {it[1]}" for n, it in enumerate(lote, 1))
         try:
-            r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                              headers={"Authorization": f"Bearer {CFG['groq_api_key']}"},
-                              json={"model": CFG.get("groq_modelo", "openai/gpt-oss-120b"),
-                                    "response_format": {"type": "json_object"}, "temperature": 0,
-                                    "messages": [{"role": "system", "content": VERIFICAR},
-                                                 {"role": "user", "content": f"Pedido: {pedido}\n\nTitulos:\n{lista}"}]},
-                              timeout=90)
-            r.raise_for_status()
-            si = {int(x) for x in json.loads(r.json()["choices"][0]["message"]["content"]).get("si", [])}
-            ok += [it for n, it in enumerate(lote, 1) if n in si]
-        except Exception as e:  # si la IA falla, usamos el filtro clasico
+            si = {int(x) for x in groq(VERIFICAR, f"Pedido: {pedido}\n\nTitulos:\n{lista}").get("si", [])}
+            c.executemany("INSERT OR REPLACE INTO verif VALUES (?,?,?)",
+                          [(clave, it[1], int(n in si)) for n, it in enumerate(lote, 1)])
+            c.commit()
+            aprobados = {it[1] for n, it in enumerate(lote, 1) if n in si}
+        except Exception as e:  # si la IA falla, usamos el filtro clasico (sin guardar en cache)
             print("verificacion IA fallo:", e)
-            ok += [it for it in lote if bot.es_camara(it[1], it[2])]
+            aprobados = {it[1] for it in lote if bot.es_camara(it[1], it[2])}
+        ok += [it for it in items if it[1] in aprobados]
     return ok
 
 
@@ -161,6 +188,7 @@ def db():
     c.execute("CREATE TABLE IF NOT EXISTS alerta_vistos (alerta_id INT, url TEXT, precio INT,"
               " PRIMARY KEY (alerta_id, url))")
     c.execute("CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS verif (clave TEXT, titulo TEXT, ok INT, PRIMARY KEY (clave, titulo))")
     return c
 
 
