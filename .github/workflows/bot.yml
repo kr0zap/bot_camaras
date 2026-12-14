@@ -9,7 +9,7 @@ permissions:
   contents: write          # para guardar vistos.db en el repo
 
 concurrency:
-  group: bot-camaras
+  group: bot-camaras-datos
   cancel-in-progress: false
 
 jobs:
@@ -33,9 +33,21 @@ jobs:
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
           PYTHONIOENCODING: utf-8
         run: python bot.py
-      - name: Guardar camaras ya avisadas
+      - name: Revisar alertas de Telegram
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
+          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          PYTHONIOENCODING: utf-8
+        run: python chat.py --revisar
+      - name: Guardar camaras ya avisadas y alertas
+        if: always()
         run: |
           git config user.name "bot-camaras"
           git config user.email "bot-camaras@users.noreply.github.com"
           git add vistos.db
-          git diff --cached --quiet || (git commit -m "Actualizar camaras vistas [skip ci]" && git push)
+          git add alertas.db 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Actualizar camaras vistas [skip ci]" && git pull --rebase && git push)

@@ -1,0 +1,42 @@
+name: Chat Telegram
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # cada 5 min (GitHub puede atrasarlo unos minutos)
+  workflow_dispatch:
+
+permissions:
+  contents: write            # para guardar alertas.db
+
+concurrency:
+  group: bot-camaras-datos   # comparte grupo con el bot de avisos: nunca escriben la base a la vez
+  cancel-in-progress: false
+
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Atender mensajes de Telegram
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
+          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+          PYTHONIOENCODING: utf-8
+        run: python chat.py --minutos 4
+      - name: Guardar alertas
+        if: always()
+        run: |
+          git config user.name "bot-camaras"
+          git config user.email "bot-camaras@users.noreply.github.com"
+          git add alertas.db 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Actualizar alertas [skip ci]" && git pull --rebase && git push)

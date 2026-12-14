@@ -295,14 +295,18 @@ def atender(chat_id, texto):
     enviar_lista(chat_id, res[:maxi], lambda it: "💎 JOYITA · " if joyita(it[2], res) else "")
 
 
-def main():
+def main(minutos=None):
+    """Escucha Telegram. Sin 'minutos' corre para siempre (PC); con 'minutos' atiende un rato y termina (Actions)."""
     permitidos = {str(x) for x in CFG.get("telegram_permitidos", [])}
-    threading.Thread(target=ciclo_alertas, daemon=True).start()
-    print(f"Bot de Telegram escuchando (alertas cada {CFG.get('alertas_cada_min', 60)} min)... Ctrl+C para salir")
-    offset = 0
-    while True:
+    if minutos is None:
+        threading.Thread(target=ciclo_alertas, daemon=True).start()
+        print(f"Bot de Telegram escuchando (alertas cada {CFG.get('alertas_cada_min', 60)} min)... Ctrl+C para salir")
+    fin = time.time() + minutos * 60 if minutos else None
+    hilos, offset = [], 0
+    while fin is None or time.time() < fin:
+        espera = 50 if fin is None else max(1, min(50, int(fin - time.time())))
         try:
-            upd = requests.get(f"{TG}/getUpdates", params={"timeout": 50, "offset": offset}, timeout=60).json()
+            upd = requests.get(f"{TG}/getUpdates", params={"timeout": espera, "offset": offset}, timeout=espera + 10).json()
         except Exception as e:
             print("error Telegram:", e); time.sleep(5); continue
         for u in upd.get("result", []):
@@ -321,7 +325,14 @@ def main():
                 continue
             print(f"> {texto}", flush=True)
             # cada mensaje en su propio hilo para no bloquear a otros usuarios
-            threading.Thread(target=atender_seguro, args=(chat_id, texto), daemon=True).start()
+            h = threading.Thread(target=atender_seguro, args=(chat_id, texto), daemon=True)
+            h.start()
+            hilos.append(h)
+    # modo Actions: termina las busquedas en curso y marca los mensajes como leidos en Telegram
+    for h in hilos:
+        h.join(timeout=300)
+    if offset:
+        requests.get(f"{TG}/getUpdates", params={"timeout": 0, "offset": offset}, timeout=15)
 
 
 def atender_seguro(chat_id, texto):
@@ -334,6 +345,8 @@ def atender_seguro(chat_id, texto):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--revisar"]:  # fuerza una revision de alertas ahora
         revisar_alertas()
+    elif sys.argv[1:2] == ["--minutos"]:  # GitHub Actions: atiende mensajes N minutos y termina
+        main(float(sys.argv[2]))
     elif len(sys.argv) > 1:  # prueba sin Telegram: python chat.py "instax usada"
         p = ia(" ".join(sys.argv[1:]))
         p["pedido"] = " ".join(sys.argv[1:])
