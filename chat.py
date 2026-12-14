@@ -120,7 +120,7 @@ def buscar(p):
             candidatos.append((fuente, titulo, precio, url))
     # Etapa 2: la IA revisa cada titulo y descarta accesorios y cosas que no calzan
     clave = norm(q) + "|" + ",".join(sorted(coincidir))  # misma busqueda = misma clave de cache
-    res = verificar_ia(p.get("pedido") or q, candidatos, clave)
+    res = verificar_ia(p.get("pedido") or q, candidatos, clave, estricto=p.get("estricto", False))
     return sorted(res, key=lambda x: x[2])
 
 
@@ -137,8 +137,9 @@ Un titulo calza solo si:
 Si dudas, descartalo."""
 
 
-def verificar_ia(pedido, items, clave=""):
-    """La IA revisa los titulos. Guarda lo ya revisado (cache) para no gastar cuota en titulos repetidos."""
+def verificar_ia(pedido, items, clave="", estricto=False):
+    """La IA revisa los titulos. Guarda lo ya revisado (cache) para no gastar cuota en titulos repetidos.
+    estricto=True (alertas): si la IA no responde, lo no revisado se deja para la proxima vez en vez de enviarlo."""
     if not items or "PEGAR" in CFG.get("groq_api_key", "PEGAR"):
         return items
     c = db()
@@ -156,7 +157,7 @@ def verificar_ia(pedido, items, clave=""):
             aprobados = {it[1] for n, it in enumerate(lote, 1) if n in si}
         except Exception as e:  # si la IA falla, usamos el filtro clasico (sin guardar en cache)
             print("verificacion IA fallo:", e)
-            aprobados = {it[1] for it in lote if bot.es_camara(it[1], it[2])}
+            aprobados = set() if estricto else {it[1] for it in lote if bot.es_camara(it[1], it[2])}
         ok += [it for it in items if it[1] in aprobados]
     return ok
 
@@ -277,7 +278,8 @@ def revisar_alertas():
             extra = json.loads(fuentes)
             if isinstance(extra, list):  # alertas antiguas
                 extra = {"fuentes": extra}
-            res, _, _ = buscar_seguro({"busqueda": busq, "precio_min": pmin, "precio_max": pmax, **extra})
+            res, _, _ = buscar_seguro({"busqueda": busq, "precio_min": pmin, "precio_max": pmax, **extra,
+                                       "estricto": True})
         except Exception as e:
             print(f"[alerta {aid}] error: {e}")
             continue

@@ -26,7 +26,7 @@ BUSQUEDAS = ["camara fotografica", "camara digital", "camara reflex", "camara mi
              "camara analoga", "instax", "lumix", "fujifilm camara"]
 INCLUIR = re.compile(r"c[aá]mara|powershot|cyber.?shot|coolpix|lumix|instax|eos|alpha|reflex|r[eé]flex|mirrorless|nikon|canon|fujifilm|olympus|kodak|polaroid|gopro", re.I)
 EXCLUIR = re.compile(r"seguridad|vigilancia|\bip\b|wifi|endosc|borosc|spy|nanny|drone?\b|interior|exterior|monitor|beb[eé]|espia|esp[ií]a|domo|cctv|dvr|bater[ií]a|cargador|funda|estuche|bolso|tr[ií]pode|tapa|correa|memoria|sd\b|micro.?sd|repuesto|pantalla|carcasa|web.?cam|webcam|dashcam|retroceso|auto|veh[ií]culo|trail|caza|juguete|ni[ñn]os|infantil|celular|smartphone|filtro|flash|soporte|gimbal|mica|protector"
-                     r"|para c[aá]maras?|para (canon|nikon|sony|fuji\w*|olympus|panasonic|pentax)|trigger|yongnuo|godox|transmisor|receptor|parasol|bracket|\blens\b|\bmh-\d|pinza|sostener|\bfilms?\b|pel[ií]cula|papel|shoots?|shots|\bfotos\b|micr[oó]fono|disparador|remoto"
+                     r"|para c[aá]maras?|llavero|rompecabezas|puzzle|sacapuntas|peluche|\btaza\b|sticker|adhesivo|\biman\b|im[aá]n\b|decorativ|adorno|miniatura|maqueta|figura|polera|p[oó]ster|cuadro|\blibro\b|alcanc[ií]a|l[aá]piz|goma|cojin|coj[ií]n|para (canon|nikon|sony|fuji\w*|olympus|panasonic|pentax)|trigger|yongnuo|godox|transmisor|receptor|parasol|bracket|\blens\b|\bmh-\d|pinza|sostener|\bfilms?\b|pel[ií]cula|papel|shoots?|shots|\bfotos\b|micr[oó]fono|disparador|remoto"
                      r"|temporizador|interval|adaptador|convertidor|teleplus|empu[ñn]adura|limpieza|cubierta|\baros\b"
                      r"|iphone|monopie|\bluz\b|l[aá]mpara|\bled\b|coupler|dummy|smallrig|ulanzi|correa|grip|desechable", re.I)
 
