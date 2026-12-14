@@ -1,8 +1,7 @@
 name: Alertas Telegram
 
 on:
-  schedule:
-    - cron: "0 * * * *"   # cada hora (UTC)
+  # desactivado: el bot corre 24/7 en la VM de Oracle (deploy/instalar.sh)
   workflow_dispatch:       # boton para ejecutarlo a mano
 
 permissions:
