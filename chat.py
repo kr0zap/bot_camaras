@@ -1,0 +1,294 @@
+"""Bot de Telegram con IA (Groq) para buscar camaras a pedido.
+
+Ejemplos de mensajes:
+  "busca una canon powershot bajo 50 lucas"
+  "hay alguna instax usada?"
+  "camaras analogas hasta 80 mil en yapo"
+"""
+import json, os, re, sqlite3, sys, threading, time, unicodedata
+from concurrent.futures import ThreadPoolExecutor
+import requests
+import bot  # reutiliza fuentes y filtros del bot de avisos
+
+CFG = bot.CFG
+TG = f"https://api.telegram.org/bot{CFG.get('telegram_token', '')}"
+FUENTES = {"mercadolibre": bot.mercadolibre, "yapo": bot.yapo, "tiendas": bot.tiendas, "ebay": bot.ebay}
+
+PROMPT = """Eres el asistente de un bot que busca camaras fotograficas baratas en Chile.
+Del mensaje del usuario extrae una busqueda y responde SOLO con JSON valido:
+{"accion": "buscar" | "alerta" | "ver_alertas" | "borrar_alerta" | "charla",
+ "numero": "solo si accion=borrar_alerta: numero de la alerta",
+ "busqueda": "texto corto para el buscador, ej 'canon powershot'",
+ "coincidir": lista de 3 a 15 palabras sueltas que, si aparece CUALQUIERA en un titulo, ese producto calza con lo pedido.
+   Incluye la palabra pedida en singular y sinonimos, lineas y modelos tipicos.
+   Ej compacta -> ["compacta","powershot","coolpix","cybershot","lumix","easyshare","ixus","finepix","digital"];
+   instax -> ["instax"]; nikon reflex -> ["nikon"]. Si pide algo general ("camaras"), lista vacia.,
+ "precio_max": entero en CLP (\"50 lucas\" = 50000; si no dice, 70000),
+ "precio_min": entero en CLP (si no dice, 10000),
+ "fuentes": lista entre ["mercadolibre","yapo","tiendas","ebay"] (si no dice, todas),
+ "respuesta": "solo si accion=charla: respuesta breve en espanol chileno"}
+Usa accion=alerta si pide que le avisen/notifiquen a futuro ("avisame", "alertame", "si aparece", "si baja").
+Usa accion=ver_alertas si pregunta por sus alertas; borrar_alerta si quiere quitar una.
+Usa accion=charla solo si el mensaje no pide buscar nada (saludos, dudas generales sobre camaras)."""
+
+
+def ia(mensaje):
+    r = requests.post("https://api.groq.com/openai/v1/chat/completions",
+                      headers={"Authorization": f"Bearer {CFG['groq_api_key']}"},
+                      json={"model": CFG.get("groq_modelo", "openai/gpt-oss-120b"),
+                            "response_format": {"type": "json_object"}, "temperature": 0,
+                            "messages": [{"role": "system", "content": PROMPT},
+                                         {"role": "user", "content": mensaje}]}, timeout=60)
+    r.raise_for_status()
+    return json.loads(r.json()["choices"][0]["message"]["content"])
+
+
+def norm(s):
+    return unicodedata.normalize("NFKD", s.lower()).encode("ascii", "ignore").decode()
+
+
+def buscar(p):
+    """Busca con los parametros que entrego la IA y devuelve lista ordenada por precio."""
+    q = p.get("busqueda") or "camara"
+    bot.PRECIO_MAX = int(p.get("precio_max") or 70000)
+    bot.PRECIO_MIN = int(p.get("precio_min") or 10000)
+    bot._yapo_hecho = False
+    # palabras que el titulo debe contener (en singular: "compactas" -> "compact")
+    raiz = lambda w: re.sub(r"(es|as|os|s|a|o)$", "", w) if len(w) > 4 else w
+    GENERICAS = {"camara", "fotografica", "foto", "buena", "barata", "usada", "nueva", "busco", "buscame"}
+    coincidir = [raiz(norm(w)) for w in (p.get("coincidir") or []) if w.strip()]
+    palabras = [raiz(w) for w in norm(q).split() if len(w) > 2 and raiz(w) not in {raiz(g) for g in GENERICAS}]
+    def correr(nombre):
+        try:
+            return FUENTES[nombre](q)
+        except Exception as e:
+            print(f"[{nombre}] error: {e}")
+            return []
+
+    nombres = [n for n in (p.get("fuentes") or FUENTES) if n in FUENTES]
+    with ThreadPoolExecutor(len(nombres) or 1) as ex:  # todas las fuentes a la vez
+        todos = [it for items in ex.map(correr, nombres) for it in items]
+    vistos, res = set(), []
+    if True:
+        for fuente, titulo, precio, url in todos:
+            if url in vistos or not bot.es_camara(titulo, precio) and not (
+                    fuente.startswith("eBay") and bot.PRECIO_MIN <= precio <= bot.PRECIO_MAX):
+                continue
+            # Yapo no filtra por texto: exigimos que el titulo calce con la busqueda
+            if coincidir:
+                if not any(w in norm(titulo) for w in coincidir):
+                    continue
+            elif palabras and not all(w in norm(titulo) for w in palabras):
+                continue
+            vistos.add(url)
+            res.append((fuente, titulo, precio, url))
+    return sorted(res, key=lambda x: x[2])
+
+
+def clp(n):
+    return f"${n:,}".replace(",", ".")
+
+
+def foto(url):
+    """Saca la imagen principal de la publicacion (og:image)."""
+    try:
+        html = requests.get(url, headers=bot.HDR, timeout=15).text
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', html) or \
+            re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', html)
+        if m:
+            img = m.group(1).replace("&amp;", "&")
+            return "https:" + img if img.startswith("//") else img
+    except Exception:
+        pass
+    return None
+
+
+LOCK = threading.Lock()  # buscar() usa variables globales de bot.py: una busqueda a la vez
+DB_PATH = os.path.join(bot.BASE, "alertas.db")
+
+
+def db():
+    c = sqlite3.connect(DB_PATH)
+    c.execute("CREATE TABLE IF NOT EXISTS alertas (id INTEGER PRIMARY KEY, chat_id TEXT, busqueda TEXT,"
+              " precio_min INT, precio_max INT, fuentes TEXT, creada REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS alerta_vistos (alerta_id INT, url TEXT, precio INT,"
+              " PRIMARY KEY (alerta_id, url))")
+    return c
+
+
+def buscar_seguro(p):
+    with LOCK:
+        return buscar(p), bot.PRECIO_MIN, bot.PRECIO_MAX
+
+
+def enviar(chat_id, texto):
+    requests.post(f"{TG}/sendMessage", json={"chat_id": chat_id, "text": texto[:4000]})
+
+
+def enviar_lista(chat_id, items, prefijo=lambda it: ""):
+    """Busca las fotos en paralelo y despues envia todo de corrido."""
+    with ThreadPoolExecutor(10) as ex:
+        fotos = list(ex.map(lambda it: foto(it[3]), items))
+    for it, img in zip(items, fotos):
+        fuente, titulo, precio, url = it[:4]
+        caption = f"{prefijo(it)}{clp(precio)} - {titulo}\n{fuente}\n{url}"
+        if img and requests.post(f"{TG}/sendPhoto", json={"chat_id": chat_id, "photo": img,
+                                                          "caption": caption[:1024]}).ok:
+            continue
+        enviar(chat_id, caption)
+
+
+def joyita(precio, todos):
+    """Marca como joyita lo que esta 30% o mas bajo la mediana de la misma busqueda."""
+    precios = sorted(x[2] for x in todos)
+    if len(precios) < 4:
+        return False
+    return precio <= precios[len(precios) // 2] * 0.7
+
+
+# ---------------- Alertas ----------------
+def crear_alerta(chat_id, p):
+    res, pmin, pmax = buscar_seguro(p)
+    c = db()
+    cur = c.execute("INSERT INTO alertas (chat_id, busqueda, precio_min, precio_max, fuentes, creada) VALUES (?,?,?,?,?,?)",
+                    (str(chat_id), p.get("busqueda") or "camara", pmin, pmax, json.dumps({"fuentes": p.get("fuentes") or [], "coincidir": p.get("coincidir") or []}), time.time()))
+    aid = cur.lastrowid
+    c.executemany("INSERT OR REPLACE INTO alerta_vistos VALUES (?,?,?)", [(aid, it[3], it[2]) for it in res])
+    c.commit()
+    enviar(chat_id, f"🔔 Alerta #{aid} creada: {p.get('busqueda')} entre {clp(pmin)} y {clp(pmax)}.\n"
+                    f"Hoy hay {len(res)} publicaciones; te aviso cuando aparezca una nueva o baje de precio.\n"
+                    f"Escribe /alertas para verlas o /borrar {aid} para quitarla.")
+
+
+def listar_alertas(chat_id):
+    filas = db().execute("SELECT id, busqueda, precio_min, precio_max FROM alertas WHERE chat_id=?", (str(chat_id),)).fetchall()
+    if not filas:
+        return enviar(chat_id, "No tienes alertas. Ej: \"avísame si aparece una canon bajo 50 lucas\".")
+    enviar(chat_id, "🔔 Tus alertas:\n" + "\n".join(f"#{i} {b} ({clp(a)} - {clp(z)})" for i, b, a, z in filas)
+           + "\n\nPara quitar una: /borrar <número>")
+
+
+def borrar_alerta(chat_id, aid):
+    c = db()
+    n = c.execute("DELETE FROM alertas WHERE id=? AND chat_id=?", (aid, str(chat_id))).rowcount
+    c.execute("DELETE FROM alerta_vistos WHERE alerta_id=?", (aid,))
+    c.commit()
+    enviar(chat_id, f"Alerta #{aid} borrada ✅" if n else f"No encontré la alerta #{aid}.")
+
+
+def revisar_alertas():
+    c = db()
+    for aid, chat_id, busq, pmin, pmax, fuentes in c.execute(
+            "SELECT id, chat_id, busqueda, precio_min, precio_max, fuentes FROM alertas").fetchall():
+        try:
+            extra = json.loads(fuentes)
+            if isinstance(extra, list):  # alertas antiguas
+                extra = {"fuentes": extra}
+            res, _, _ = buscar_seguro({"busqueda": busq, "precio_min": pmin, "precio_max": pmax, **extra})
+        except Exception as e:
+            print(f"[alerta {aid}] error: {e}")
+            continue
+        nuevas, bajas = [], []
+        for it in res:
+            row = c.execute("SELECT precio FROM alerta_vistos WHERE alerta_id=? AND url=?", (aid, it[3])).fetchone()
+            if row is None:
+                nuevas.append(it)
+            elif it[2] < row[0]:
+                bajas.append(it + (row[0],))
+            elif it[2] == row[0]:
+                continue
+            c.execute("INSERT OR REPLACE INTO alerta_vistos VALUES (?,?,?)", (aid, it[3], it[2]))
+        c.commit()
+        print(f"[alerta {aid}] {busq}: {len(nuevas)} nuevas, {len(bajas)} bajas", flush=True)
+        if nuevas or bajas:
+            enviar(chat_id, f"🔔 Alerta #{aid} ({busq}): {len(nuevas)} nuevas, {len(bajas)} bajaron de precio")
+            enviar_lista(chat_id, nuevas, lambda it: "💎 JOYITA · " if joyita(it[2], res) else "🆕 ")
+            enviar_lista(chat_id, bajas, lambda it: f"🔻 antes {clp(it[4])} → ahora ")
+
+
+def ciclo_alertas():
+    cada = CFG.get("alertas_cada_min", 60) * 60
+    while True:
+        time.sleep(cada)
+        try:
+            revisar_alertas()
+        except Exception as e:
+            print("error alertas:", e)
+
+
+# ---------------- Chat ----------------
+def atender(chat_id, texto):
+    if texto.startswith("/alertas"):
+        return listar_alertas(chat_id)
+    m = re.match(r"/borrar\s+#?(\d+)", texto)
+    if m:
+        return borrar_alerta(chat_id, int(m.group(1)))
+    try:
+        p = ia(texto)
+    except Exception as e:
+        return enviar(chat_id, f"No pude entender el mensaje (error IA: {e})")
+    accion = p.get("accion")
+    if accion == "charla":
+        return enviar(chat_id, p.get("respuesta") or "Dime qué cámara buscas y tu tope de precio 📷")
+    if accion == "ver_alertas":
+        return listar_alertas(chat_id)
+    if accion == "borrar_alerta" and p.get("numero"):
+        return borrar_alerta(chat_id, int(p["numero"]))
+    enviar(chat_id, "Buscando… ⏳")
+    if accion == "alerta":
+        return crear_alerta(chat_id, p)
+    res, pmin, pmax = buscar_seguro(p)
+    cab = f"🔎 {p.get('busqueda')} entre {clp(pmin)} y {clp(pmax)}"
+    if not res:
+        return enviar(chat_id, cab + "\n\nNo encontré nada por ahora 😕. Si quieres, dime \"avísame\" y te aviso cuando aparezca.")
+    maxi = CFG.get("telegram_max_resultados", 10)
+    enviar(chat_id, f"{cab}: {len(res)} resultados" + (f", te muestro los {maxi} más baratos" if len(res) > maxi else ""))
+    enviar_lista(chat_id, res[:maxi], lambda it: "💎 JOYITA · " if joyita(it[2], res) else "")
+
+
+def main():
+    permitidos = {str(x) for x in CFG.get("telegram_permitidos", [])}
+    threading.Thread(target=ciclo_alertas, daemon=True).start()
+    print(f"Bot de Telegram escuchando (alertas cada {CFG.get('alertas_cada_min', 60)} min)... Ctrl+C para salir")
+    offset = 0
+    while True:
+        try:
+            upd = requests.get(f"{TG}/getUpdates", params={"timeout": 50, "offset": offset}, timeout=60).json()
+        except Exception as e:
+            print("error Telegram:", e); time.sleep(5); continue
+        for u in upd.get("result", []):
+            offset = u["update_id"] + 1
+            m = u.get("message") or {}
+            chat_id, texto = m.get("chat", {}).get("id"), m.get("text", "")
+            if not chat_id or not texto:
+                continue
+            if permitidos and str(chat_id) not in permitidos:
+                enviar(chat_id, f"Bot privado. Tu chat id es {chat_id}.")
+                continue
+            if texto.startswith("/start"):
+                enviar(chat_id, "Hola 👋 Puedo:\n• Buscar: \"canon compacta bajo 50 lucas\"\n"
+                                "• Avisarte: \"avísame si aparece una instax bajo 60 mil\"\n"
+                                "• /alertas para ver tus alertas, /borrar <n> para quitar una")
+                continue
+            print(f"> {texto}", flush=True)
+            # cada mensaje en su propio hilo para no bloquear a otros usuarios
+            threading.Thread(target=atender_seguro, args=(chat_id, texto), daemon=True).start()
+
+
+def atender_seguro(chat_id, texto):
+    try:
+        atender(chat_id, texto)
+    except Exception as e:
+        enviar(chat_id, f"Error: {e}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--revisar"]:  # fuerza una revision de alertas ahora
+        revisar_alertas()
+    elif len(sys.argv) > 1:  # prueba sin Telegram: python chat.py "instax usada"
+        p = ia(" ".join(sys.argv[1:]))
+        print(p)
+        for it in buscar(p)[:10]:
+            print(clp(it[2]), "|", it[0], "|", it[1])
+    else:
+        main()

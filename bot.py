@@ -6,8 +6,9 @@ from bs4 import BeautifulSoup
 BASE = os.path.dirname(os.path.abspath(__file__))
 # Configuracion: config.json en local; en GitHub Actions las claves vienen de Secrets (variables de entorno)
 _cfg_path = os.path.join(BASE, "config.json")
-CFG = json.load(open(_cfg_path, encoding="utf-8")) if os.path.exists(_cfg_path) else {}
-for _k in ["telefono", "apikey", "ml_client_id", "ml_client_secret", "ebay_client_id", "ebay_client_secret"]:
+CFG = json.load(open(_cfg_path, encoding="utf-8-sig")) if os.path.exists(_cfg_path) else {}
+for _k in ["telefono", "apikey", "ml_client_id", "ml_client_secret", "ebay_client_id", "ebay_client_secret",
+           "telegram_token", "groq_api_key"]:
     if os.environ.get(_k.upper()):
         CFG[_k] = os.environ[_k.upper()]
 PRECIO_MAX = CFG.get("precio_max", 70000)
@@ -20,7 +21,7 @@ BUSQUEDAS = ["camara fotografica", "camara digital", "camara reflex", "camara mi
              "camara analoga", "instax", "lumix", "fujifilm camara"]
 INCLUIR = re.compile(r"c[aá]mara|powershot|cyber.?shot|coolpix|lumix|instax|eos|alpha|reflex|r[eé]flex|mirrorless|nikon|canon|fujifilm|olympus|kodak|polaroid|gopro", re.I)
 EXCLUIR = re.compile(r"seguridad|vigilancia|\bip\b|wifi|endosc|borosc|spy|nanny|drone?\b|interior|exterior|monitor|beb[eé]|espia|esp[ií]a|domo|cctv|dvr|bater[ií]a|cargador|funda|estuche|bolso|tr[ií]pode|tapa|correa|memoria|sd\b|micro.?sd|repuesto|pantalla|carcasa|web.?cam|webcam|dashcam|retroceso|auto|veh[ií]culo|trail|caza|juguete|ni[ñn]os|infantil|celular|smartphone|filtro|flash|soporte|gimbal|mica|protector"
-                     r"|para c[aá]maras?|\bfilms?\b|pel[ií]cula|papel|shots|\bfotos\b|micr[oó]fono|disparador|remoto"
+                     r"|para c[aá]maras?|pinza|sostener|\bfilms?\b|pel[ií]cula|papel|shoots?|shots|\bfotos\b|micr[oó]fono|disparador|remoto"
                      r"|temporizador|interval|adaptador|convertidor|teleplus|empu[ñn]adura|limpieza|cubierta|\baros\b"
                      r"|iphone|monopie|\bluz\b|l[aá]mpara|\bled\b|coupler|dummy|smallrig|ulanzi|correa|grip|desechable", re.I)
 
